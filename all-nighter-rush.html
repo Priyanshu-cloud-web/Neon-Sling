@@ -372,8 +372,35 @@
   }
 
   .mode-card.active { border-color: var(--cyan); background: rgba(0, 245, 212, 0.1); }
+  .mode-card.hardcore.active { border-color: var(--pink); background: rgba(255, 46, 147, 0.14); }
   .mode-card b { font-size: 13px; }
   .mode-card span { font-size: 11px; color: var(--muted); }
+
+  .diff-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    background: rgba(255, 255, 255, 0.04);
+    padding: 4px;
+    border-radius: 13px;
+    border: 1px solid var(--border);
+  }
+
+  .diff-btn {
+    border: none;
+    border-radius: 9px;
+    padding: 8px 6px;
+    font-size: 11px;
+    font-weight: 900;
+    letter-spacing: 0.6px;
+    text-transform: uppercase;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+  }
+
+  .diff-btn.active { background: rgba(0, 245, 212, 0.16); color: var(--cyan); }
+  .diff-btn.hc.active { background: rgba(255, 46, 147, 0.22); color: var(--pink); }
 
   /* World Tabs + 6-Stage Grid */
   .world-pills {
@@ -614,6 +641,10 @@
             <span id="modeEndlessSub">Best: 0m</span>
           </button>
         </div>
+        <div class="diff-row">
+          <button class="diff-btn active" id="diffNormalBtn">Standard</button>
+          <button class="diff-btn hc" id="diffHardBtn">🔥 Hardcore (2x ★)</button>
+        </div>
         <button class="btn-cta" id="btnPlay">PLAY STAGE 1</button>
       </div>
 
@@ -789,6 +820,8 @@
     playWorldDesc: $('playWorldDesc'),
     modeStageBtn: $('modeStageBtn'),
     modeEndlessBtn: $('modeEndlessBtn'),
+    diffNormalBtn: $('diffNormalBtn'),
+    diffHardBtn: $('diffHardBtn'),
     modeStageSub: $('modeStageSub'),
     modeEndlessSub: $('modeEndlessSub'),
     worldPills: $('worldPills'),
@@ -869,6 +902,7 @@
     selectedStage: store.getInt('ns3_selstage', 1),
     stageRatings: store.getJson('ns3_ratings', {}),
     stageTimes: store.getJson('ns3_times', {}),
+    hcClears: store.getJson('ns3_hc', []),
     bestDist: store.getInt('ns3_best', 0),
     stars: store.getInt('ns3_stars', 0),
     unlocked: store.getJson('ns3_skins', ['cyan']),
@@ -885,6 +919,7 @@
     store.set('ns3_selstage', String(save.selectedStage));
     store.set('ns3_ratings', save.stageRatings);
     store.set('ns3_times', save.stageTimes);
+    store.set('ns3_hc', save.hcClears);
     store.set('ns3_best', String(save.bestDist));
     store.set('ns3_stars', String(save.stars));
     store.set('ns3_skins', save.unlocked);
@@ -924,6 +959,7 @@
   let activeMenuTab = 'play';
   let selectedWorldIdx = 0; // 0..4
   let gameMode = 'STAGE';   // STAGE | ENDLESS
+  let hardcore = false;     // Standard vs Hardcore (2x stars, tighter physics, no checkpoint!)
   let state = 'MENU';       // MENU | PLAYING | PAUSED | WIN | OVER
   let currentStage = 1;
   let stageGoalX = 3400;
@@ -965,9 +1001,21 @@
   };
 
   // World Entities
-  let anchors = [], bumpers = [], rings = [], crystals = [], hazards = [], shields = [], gravityZones = [], starsList = [];
+  let anchors = [], bumpers = [], rings = [], crystals = [], hazards = [], spinners = [], shields = [], gravityZones = [], starsList = [];
   let ripples = [], particles = [], floaters = [], bgStars = [], skyline = [];
   let genCursorX = 0, bestFlagX = null, passedBest = false;
+
+  function pointToSegDist(px, py, x1, y1, x2, y2) {
+    const vx = x2 - x1, vy = y2 - y1;
+    const l2 = vx * vx + vy * vy || 1;
+    const t = Math.max(0, Math.min(1, ((px - x1) * vx + (py - y1) * vy) / l2));
+    return Math.hypot(px - (x1 + t * vx), py - (y1 + t * vy));
+  }
+
+  function currentDifficulty() {
+    if (state === 'MENU') return 0.2;
+    return gameMode === 'STAGE' ? Math.min(1, (currentStage - 1) / 24) : Math.min(1, Math.max(0, p.x - 300) / 11000);
+  }
 
   /* ========================================================================
      AUDIO ENGINE
@@ -1067,14 +1115,14 @@
 
   function buildWorld(isDemo = false) {
     anchors = []; bumpers = []; rings = []; crystals = [];
-    hazards = []; shields = []; gravityZones = []; starsList = [];
+    hazards = []; spinners = []; shields = []; gravityZones = []; starsList = [];
     genCursorX = 340;
 
-    rng = (!isDemo && gameMode === 'STAGE') ? makeRng(currentStage * 9973 + 17) : Math.random;
+    rng = (!isDemo && gameMode === 'STAGE') ? makeRng(currentStage * 9973 + (hardcore ? 313 : 17)) : Math.random;
 
     // Guaranteed opening anchor after Launch Deck
     anchors.push({ x: 340, y: 170, baseY: 170, kind: 'normal', moveAmp: 0, phase: 0, popT: 0, broken: false });
-    genCursorX = 570;
+    genCursorX = 590;
 
     const targetEnd = (!isDemo && gameMode === 'STAGE') ? stageGoalX - 180 : 3400;
     while (genCursorX < targetEnd) {
@@ -1086,21 +1134,22 @@
     const wIdx = isDemo ? 0 : (gameMode === 'STAGE' ? getStageWorldIdx(currentStage) : Math.min(4, Math.floor(genCursorX / 3600)));
     const diff = isDemo
       ? 0.2
-      : (gameMode === 'STAGE' ? Math.min(1, (currentStage - 1) / 26) : Math.min(1, genCursorX / 12000));
+      : (gameMode === 'STAGE' ? Math.min(1, (currentStage - 1) / 24) : Math.min(1, genCursorX / 11000));
 
-    const stepX = 225 + rng() * 65;
-    const ay = 135 + rng() * 165;
+    // Wider anchor gaps as stages progress so momentum & release timing matter!
+    const stepX = (232 + diff * 78 + (hardcore && !isDemo ? 26 : 0)) + rng() * 62;
+    const ay = 125 + rng() * 175;
     const roll = rng();
 
     let kind = 'normal';
-    if (roll < 0.22) kind = 'gold';
-    else if (!isDemo && (wIdx >= 2 || diff > 0.25) && roll < 0.37) kind = 'pulse';
+    if (roll < 0.20) kind = 'gold';
+    else if (!isDemo && (wIdx >= 1 || diff > 0.16) && roll < 0.36 + diff * 0.12) kind = 'pulse';
 
-    const isMoving = !isDemo && (wIdx >= 3 || diff > 0.3) && rng() < 0.28;
+    const isMoving = !isDemo && (wIdx >= 2 || diff > 0.25) && rng() < 0.22 + diff * 0.2;
 
     anchors.push({
       x: genCursorX, y: ay, baseY: ay, kind,
-      moveAmp: isMoving ? 40 : 0, phase: rng() * Math.PI * 2, popT: 0, broken: false
+      moveAmp: isMoving ? (38 + diff * 22) : 0, phase: rng() * Math.PI * 2, popT: 0, broken: false
     });
 
     for (let i = 0; i < 3; i++) {
@@ -1112,35 +1161,69 @@
     }
 
     // World 4+ & Endless: Zero-G Drift Zones!
-    if (!isDemo && (wIdx >= 3 || (gameMode === 'ENDLESS' && genCursorX > 2200)) && rng() < 0.16) {
+    if (!isDemo && (wIdx >= 3 || (gameMode === 'ENDLESS' && genCursorX > 2000)) && rng() < 0.18) {
       gravityZones.push({ x: genCursorX + stepX * 0.5, w: 210 });
     }
 
-    // Mutually Exclusive Mid-Gap Feature
+    // Mutually Exclusive Mid-Gap Challenge Feature
     const midX = genCursorX + stepX * 0.5;
-    const allowCrystals = !isDemo && (wIdx >= 1 || gameMode === 'ENDLESS') && genCursorX > 700;
-    const allowLasers = !isDemo && ((gameMode === 'STAGE' && currentStage >= 3) || (gameMode === 'ENDLESS' && genCursorX > 950));
+    const allowLasers = !isDemo && ((gameMode === 'STAGE' && currentStage >= 2) || (gameMode === 'ENDLESS' && genCursorX > 700));
+    const allowDual = !isDemo && ((gameMode === 'STAGE' && currentStage >= 4) || (gameMode === 'ENDLESS' && genCursorX > 1100));
+    const allowSpinners = !isDemo && ((gameMode === 'STAGE' && currentStage >= 5) || (gameMode === 'ENDLESS' && genCursorX > 1400));
+    const allowCrystals = !isDemo && (wIdx >= 1 || gameMode === 'ENDLESS') && genCursorX > 650;
     const featRoll = rng();
 
-    if (featRoll < 0.28) {
+    if (featRoll < 0.18) {
+      // Booster Ring
       rings.push({ x: midX, y: 245 + rng() * 175, r: 32, hit: false });
-    } else if (allowCrystals && featRoll < 0.50) {
-      crystals.push({ x: midX, y: 260 + rng() * 200, w: 22, h: 105 });
-    } else if (allowLasers && featRoll < 0.50 + 0.18 + diff * 0.25) {
-      const low = rng() < 0.58;
-      const baseHy = low ? 515 + rng() * 80 : 125 + rng() * 70;
-      const patrol = (wIdx >= 2 || diff > 0.35) && rng() < 0.45;
+    } else if (allowSpinners && featRoll < 0.38 + diff * 0.08) {
+      // Rotating Laser Spinner!
+      const sy = 275 + rng() * 180;
+      const dualArm = (wIdx >= 3 || hardcore) && rng() < 0.45;
+      spinners.push({
+        x: midX,
+        y: sy,
+        len: 92 + diff * 26 + (hardcore ? 14 : 0),
+        angle: rng() * Math.PI * 2,
+        speed: (1.9 + diff * 1.4 + (hardcore ? 0.45 : 0)) * (rng() < 0.5 ? 1 : -1),
+        cross: dualArm,
+        grazed: false
+      });
+    } else if (allowDual && featRoll < 0.58 + diff * 0.08) {
+      // Dual Laser Corridor Gate (thread the gap!)
+      const gapH = Math.max(150, 222 - diff * 52 - (hardcore ? 20 : 0));
+      const gapY = 230 + rng() * 210;
+      const topBottom = gapY - gapH / 2;
+      const botTop = gapY + gapH / 2;
+      if (topBottom > CEIL_Y + 24) {
+        const hTop = topBottom - CEIL_Y;
+        hazards.push({ x: midX, y: CEIL_Y + hTop / 2, baseY: CEIL_Y + hTop / 2, w: 18, h: hTop, moveAmp: 0, phase: 0, grazed: false });
+      }
+      if (FLOOR_Y - botTop > 24) {
+        const hBot = FLOOR_Y - botTop;
+        hazards.push({ x: midX, y: botTop + hBot / 2, baseY: botTop + hBot / 2, w: 18, h: hBot, moveAmp: 0, phase: 0, grazed: false });
+      }
+    } else if (allowCrystals && featRoll < 0.74) {
+      // Smashable Amber Crystal Barrier
+      crystals.push({ x: midX, y: 260 + rng() * 200, w: 22, h: 115 });
+    } else if (allowLasers && featRoll < 0.76 + diff * 0.20) {
+      // Single / Patrol Laser
+      const low = rng() < 0.56;
+      const baseHy = low ? 500 + rng() * 90 : 125 + rng() * 75;
+      const patrol = (wIdx >= 1 || diff > 0.22) && rng() < 0.55;
       hazards.push({
-        x: midX, y: baseHy, baseY: baseHy, w: 18, h: 92,
-        moveAmp: patrol ? 68 : 0, phase: rng() * Math.PI * 2, grazed: false
+        x: midX, y: baseHy, baseY: baseHy, w: 18, h: 108,
+        moveAmp: patrol ? (65 + diff * 35) : 0, phase: rng() * Math.PI * 2, grazed: false
       });
     }
 
-    if (rng() < 0.42) {
-      bumpers.push({ x: genCursorX + stepX * (0.3 + rng() * 0.4), y: 590 + rng() * 55, r: 26, pulse: 0 });
+    // Rarer safety bumpers in higher worlds & hardcore
+    const bumperChance = isDemo ? 0.45 : (hardcore ? 0.12 : Math.max(0.14, 0.30 - diff * 0.16));
+    if (rng() < bumperChance) {
+      bumpers.push({ x: genCursorX + stepX * (0.28 + rng() * 0.44), y: 595 + rng() * 50, r: 24, pulse: 0 });
     }
 
-    if (!isDemo && genCursorX > 850 && rng() < 0.08) {
+    if (!isDemo && !hardcore && genCursorX > 900 && rng() < 0.06) {
       shields.push({ x: genCursorX + stepX * 0.28, y: 310 + rng() * 120, r: 15, seed: rng() * 6 });
     }
 
@@ -1171,13 +1254,16 @@
      GRAPPLE HOOK, AIR BOOST & INPUT
      ======================================================================== */
   function findBestAnchor() {
+    const diff = currentDifficulty();
+    const maxReach = 455 - diff * 68 - (hardcore && state === 'PLAYING' ? 22 : 0);
+    const maxDx = 415 - diff * 30;
     let best = null, bestScore = Infinity;
     for (const a of anchors) {
       if (a.broken) continue;
       const dx = a.x - p.x, dy = a.y - p.y;
-      if (dx < -70 || dx > 430) continue;
+      if (dx < -65 || dx > maxDx) continue;
       const d = Math.hypot(dx, dy);
-      if (d > 465 || d < 35) continue;
+      if (d > maxReach || d < 35) continue;
       const weight = d - (dx > 0 ? 75 : -120) + (dy < 0 ? -40 : 80);
       if (weight < bestScore) { bestScore = weight; best = a; }
     }
@@ -1337,8 +1423,8 @@
     holding = false;
     holdTouchId = null;
     currentStage = gameMode === 'STAGE' ? save.selectedStage : 1;
-    stageGoalX = 3200 + (currentStage - 1) * 420;
-    checkpointX = (gameMode === 'STAGE' && currentStage >= 3) ? Math.round(stageGoalX * 0.5) : null;
+    stageGoalX = 3400 + (currentStage - 1) * 480;
+    checkpointX = (!hardcore && gameMode === 'STAGE' && currentStage >= 4) ? Math.round(stageGoalX * 0.5) : null;
 
     if (!fromCheckpoint) {
       runTime = 0;
@@ -1381,7 +1467,7 @@
     p.flipProgress = 0;
     p.hook = null;
     p.hyperT = 0;
-    p.shield = (save.upgs.shield > 0) || fromCheckpoint;
+    p.shield = (!hardcore && save.upgs.shield > 0) || fromCheckpoint;
     p.maxBoosts = 1 + (save.upgs.boosts || 0);
     p.boosts = p.maxBoosts;
     p.trail = [];
@@ -1466,17 +1552,20 @@
     state = 'WIN';
     Sound.stopBGM();
 
-    const parTime = 8.5 + (currentStage - 1) * 1.05;
+    const parTime = 7.4 + (currentStage - 1) * 0.92;
     let rating = 1;
-    if (!usedCheckpoint && (runTime <= parTime * 1.35 || runStars >= 14)) rating = 2;
-    if (!usedCheckpoint && runTime <= parTime && runStars >= 16) rating = 3;
+    if (!usedCheckpoint && (runTime <= parTime * 1.28 || runStars >= 16)) rating = 2;
+    if (!usedCheckpoint && runTime <= parTime && runStars >= 18) rating = 3;
     const prevR = save.stageRatings[currentStage] || 0;
     if (rating > prevR) save.stageRatings[currentStage] = rating;
     const prevT = save.stageTimes[currentStage];
     if (!prevT || runTime < prevT) save.stageTimes[currentStage] = Number(runTime.toFixed(1));
 
-    const bonus = 20 + currentStage * 5 + rating * 5;
+    const mult = hardcore ? 2 : 1;
+    const bonus = (20 + currentStage * 5 + rating * 5) * mult;
+    runStars *= mult;
     save.stars += runStars + bonus;
+    if (hardcore && !save.hcClears.includes(currentStage)) save.hcClears.push(currentStage);
     const allMastered = currentStage >= MAX_STAGES;
     if (currentStage >= save.maxUnlockedStage && currentStage < MAX_STAGES) {
       save.maxUnlockedStage = currentStage + 1;
@@ -1491,7 +1580,7 @@
 
     els.winStageNum.textContent = allMastered ? `${currentStage} (FINAL)` : String(currentStage);
     els.winRating.textContent = '★'.repeat(rating) + '☆'.repeat(3 - rating);
-    els.winBonus.textContent = allMastered ? 'ALL 30 STAGES MASTERED!' : `+${bonus} ★ BONUS`;
+    els.winBonus.textContent = allMastered ? 'ALL 30 STAGES MASTERED!' : `+${bonus} ★${hardcore ? ' (2X HC)' : ' BONUS'}`;
     els.winTime.textContent = `${runTime.toFixed(1)}s`;
     els.winCombo.textContent = `x${maxCombo}`;
     els.winStars.textContent = `+${runStars + bonus} ★`;
@@ -1523,6 +1612,8 @@
     const isBest = gameMode === 'ENDLESS' && distM > save.bestDist;
     if (isBest) save.bestDist = distM;
     if (peakSpeed > save.stats.maxSpd) save.stats.maxSpd = Math.round(peakSpeed);
+    const mult = hardcore ? 2 : 1;
+    runStars *= mult;
     save.stars += runStars;
     persist();
 
@@ -1580,16 +1671,17 @@
     }
     if (p.hyperT > 0) p.hyperT = Math.max(0, p.hyperT - dt);
 
-    // Moving Anchors, Pulse Anchors & Patrol Lasers
+    // Moving Anchors, Pulse Anchors, Patrol Lasers & Rotating Spinners
+    const pulseLimit = hardcore ? 0.60 : 0.78;
     anchors.forEach(a => {
-      if (a.moveAmp > 0) a.y = a.baseY + Math.sin(elapsed * 2.4 + a.phase) * a.moveAmp;
+      if (a.moveAmp > 0) a.y = a.baseY + Math.sin(elapsed * (2.5 + (hardcore ? 0.6 : 0)) + a.phase) * a.moveAmp;
       if (p.hook && p.hook.anchor === a && a.kind === 'pulse') {
         a.popT += dt;
-        if (a.popT >= 1.1) {
+        if (a.popT >= pulseLimit) {
           a.broken = true;
           p.hook = null;
-          p.vy = Math.min(p.vy, -420);
-          p.vx = Math.max(p.vx, 480);
+          p.vy = Math.min(p.vy, -260);
+          p.vx = Math.max(p.vx, 420);
           Sound.launch();
           emitBurst(a.x, a.y, '#9b5de5', 14);
           addFloater('PULSE POP!', a.x, a.y - 24, '#9b5de5');
@@ -1597,7 +1689,10 @@
       }
     });
     hazards.forEach(h => {
-      if (h.moveAmp > 0) h.y = h.baseY + Math.sin(elapsed * 2.6 + h.phase) * h.moveAmp;
+      if (h.moveAmp > 0) h.y = h.baseY + Math.sin(elapsed * (2.8 + (hardcore ? 0.7 : 0)) + h.phase) * h.moveAmp;
+    });
+    spinners.forEach(sp => {
+      sp.angle += sp.speed * dt;
     });
 
     // Zero-G check
@@ -1692,13 +1787,14 @@
       }
     });
 
-    // Crystals
+    // Crystals (higher shatter threshold in later worlds & hardcore!)
     const curSpd = Math.hypot(p.vx, p.vy);
+    const shatterReq = (currentDifficulty() >= 0.5 || hardcore) ? 600 : 540;
     for (let i = crystals.length - 1; i >= 0; i--) {
       const c = crystals[i];
       if (p.x + p.r > c.x - c.w / 2 && p.x - p.r < c.x + c.w / 2 &&
           p.y + p.r > c.y - c.h / 2 && p.y - p.r < c.y + c.h / 2) {
-        if (curSpd >= 540 || p.hyperT > 0) {
+        if (curSpd >= shatterReq || p.hyperT > 0) {
           Sound.shatter(); haptic(18); shake = 8; hitStopT = 0.032;
           runStars += 3 * combo;
           save.stats.crystals++;
@@ -1711,8 +1807,40 @@
           p.x = c.x - c.w / 2 - p.r - 3; p.vx = -150; p.vy = -310;
           shake = 6; Sound.shieldBreak();
           emitBurst(c.x, c.y, '#ff3b5c', 10);
-          addFloater('NEED 540 SPD!', c.x, c.y - 25, '#ff3b5c');
+          addFloater(`NEED ${shatterReq} SPD!`, c.x, c.y - 25, '#ff3b5c');
         }
+      }
+    }
+
+    // Rotating Laser Spinners + Graze!
+    for (let i = spinners.length - 1; i >= 0; i--) {
+      const sp = spinners[i];
+      const angles = sp.cross ? [sp.angle, sp.angle + Math.PI / 2] : [sp.angle];
+      let minDist = Infinity;
+      for (const ang of angles) {
+        const dx = Math.cos(ang) * sp.len, dy = Math.sin(ang) * sp.len;
+        const d = pointToSegDist(p.x, p.y, sp.x - dx, sp.y - dy, sp.x + dx, sp.y + dy);
+        if (d < minDist) minDist = d;
+      }
+      if (minDist < p.r + 5) {
+        if (p.hyperT > 0) {
+          Sound.shatter(); emitBurst(sp.x, sp.y, '#ffbe0b', 18); spinners.splice(i, 1);
+        } else if (p.shield) {
+          p.shield = false; Sound.shieldBreak(); haptic(25); shake = 10; flashT = 0.2;
+          emitBurst(sp.x, sp.y, '#00f5d4', 18);
+          addFloater('SHIELD SAVED!', p.x, p.y - 34, '#00f5d4');
+          spinners.splice(i, 1);
+        } else {
+          emitBurst(p.x, p.y, '#ff3b5c', 22);
+          wipeout('SLICED BY SPINNER');
+          return;
+        }
+      } else if (!sp.grazed && minDist < p.r + 28) {
+        sp.grazed = true; runStars += 3;
+        combo = Math.min(10, combo + 1); maxCombo = Math.max(maxCombo, combo); comboT = 4.2;
+        if (combo >= 10) grantAch('combo_10');
+        Sound.graze();
+        addFloater('SPINNER GRAZE! +3★', p.x, p.y - 32, '#ffbe0b');
       }
     }
 
@@ -1784,15 +1912,18 @@
       p.x += p.vx * dt; p.y += p.vy * dt;
       if (Math.random() < 0.7) emitBurst(p.x - 14, p.y, '#ffbe0b', 2);
     } else {
-      const g = inZeroG ? GRAVITY * 0.36 : GRAVITY;
+      const diff = currentDifficulty();
+      const baseG = GRAVITY * (isDemo ? 1 : (1 + diff * 0.14 + (hardcore ? 0.12 : 0)));
+      const g = inZeroG ? baseG * 0.36 : baseG;
       p.vy += g * dt;
       if (p.hook) {
         const a = p.hook.anchor;
-        if (p.hook.len > 140) p.hook.len -= 45 * dt;
+        if (p.hook.len > 140) p.hook.len -= 40 * dt;
         const dx = p.x - a.x, dy = p.y - a.y;
         const dist = Math.hypot(dx, dy) || 1;
         const tx = -dy / dist, ty = dx / dist;
-        if (tx > 0) { p.vx += tx * 245 * dt; p.vy += ty * 245 * dt; }
+        const pump = isDemo ? 240 : (215 - diff * 45 - (hardcore ? 25 : 0));
+        if (tx > 0) { p.vx += tx * pump * dt; p.vy += ty * pump * dt; }
       }
       p.x += p.vx * dt; p.y += p.vy * dt;
 
@@ -1860,6 +1991,7 @@
     rings = rings.filter(r => r.x > cullX);
     crystals = crystals.filter(c => c.x > cullX);
     hazards = hazards.filter(h => h.x > cullX);
+    spinners = spinners.filter(sp => sp.x > cullX);
     shields = shields.filter(s => s.x > cullX);
     gravityZones = gravityZones.filter(z => z.x + z.w > cullX);
     starsList = starsList.filter(s => s.x > cullX);
@@ -1914,15 +2046,16 @@
 
   function updateHUD() {
     const distM = Math.max(0, Math.floor((p.x - 130) / 18));
+    const curSpd = Math.round(Math.hypot(p.vx, p.vy));
     let mainTxt, subTxt;
     if (gameMode === 'STAGE') {
       const pct = Math.min(100, Math.max(0, (p.x / stageGoalX) * 100));
-      mainTxt = `STAGE ${currentStage}`;
-      subTxt = `${Math.round(pct)}% • ${runTime.toFixed(1)}s`;
+      mainTxt = `${hardcore ? '🔥 ' : ''}STAGE ${currentStage}`;
+      subTxt = `${Math.round(pct)}% • ${curSpd} SPD • ${runTime.toFixed(1)}s`;
       els.stageBarFill.style.width = `${pct}%`;
     } else {
-      mainTxt = `${distM}m`;
-      subTxt = `BEST ${Math.max(save.bestDist, distM)}m • ${Math.round(Math.hypot(p.vx, p.vy))} SPD`;
+      mainTxt = `${hardcore ? '🔥 ' : ''}${distM}m`;
+      subTxt = `BEST ${Math.max(save.bestDist, distM)}m • ${curSpd} SPD`;
     }
 
     if (hudCache.main !== mainTxt) { hudCache.main = mainTxt; els.hudMain.textContent = mainTxt; }
@@ -2091,9 +2224,10 @@
       ctx.beginPath(); ctx.arc(a.x, a.y, 5, 0, Math.PI * 2); ctx.fill();
 
       if (a.kind === 'pulse' && a.popT > 0) {
+        const pulseLim = hardcore ? 0.60 : 0.78;
         ctx.strokeStyle = '#ff3b5c'; ctx.lineWidth = 3.5;
         ctx.beginPath();
-        ctx.arc(a.x, a.y, 20, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0, 1 - a.popT / 1.1));
+        ctx.arc(a.x, a.y, 20, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0, 1 - a.popT / pulseLim));
         ctx.stroke();
       }
     });
@@ -2119,7 +2253,8 @@
       ctx.beginPath(); ctx.arc(b.x, b.y, b.r * sc, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     });
 
-    const shatterReady = Math.hypot(p.vx, p.vy) >= 540 || p.hyperT > 0;
+    const shatterReqRender = (currentDifficulty() >= 0.5 || hardcore) ? 600 : 540;
+    const shatterReady = Math.hypot(p.vx, p.vy) >= shatterReqRender || p.hyperT > 0;
     crystals.forEach(c => {
       ctx.fillStyle = shatterReady ? 'rgba(0, 245, 212, 0.25)' : 'rgba(255, 190, 11, 0.25)';
       ctx.strokeStyle = shatterReady ? '#00f5d4' : '#ffbe0b';
@@ -2135,6 +2270,27 @@
       ctx.fillRect(h.x - h.w / 2, h.y - h.h / 2, h.w, h.h);
       ctx.fillStyle = '#fff';
       ctx.fillRect(h.x - 2.5, h.y - h.h / 2 + 6, 5, h.h - 12);
+    });
+
+    // Rotating Laser Spinners
+    spinners.forEach(sp => {
+      const angles = sp.cross ? [sp.angle, sp.angle + Math.PI / 2] : [sp.angle];
+      ctx.save();
+      ctx.lineCap = 'round';
+      for (const ang of angles) {
+        const dx = Math.cos(ang) * sp.len, dy = Math.sin(ang) * sp.len;
+        ctx.strokeStyle = '#ff3b5c';
+        ctx.lineWidth = 10;
+        ctx.beginPath(); ctx.moveTo(sp.x - dx, sp.y - dy); ctx.lineTo(sp.x + dx, sp.y + dy); ctx.stroke();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(sp.x - dx, sp.y - dy); ctx.lineTo(sp.x + dx, sp.y + dy); ctx.stroke();
+      }
+      ctx.fillStyle = '#070815';
+      ctx.strokeStyle = '#ff3b5c';
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(sp.x, sp.y, 11, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.restore();
     });
 
     shields.forEach(sh => {
@@ -2231,6 +2387,23 @@
 
     ctx.restore();
 
+    // Right-Edge Off-Screen Danger Indicators for oncoming Spinners & Lasers
+    if (state === 'PLAYING') {
+      const viewRight = camX + (W * 0.5) / fitScale;
+      const drawWarn = (wx, wy) => {
+        if (wx > viewRight && wx < viewRight + 240) {
+          const sy = H * 0.5 + (wy - camY) * fitScale;
+          ctx.fillStyle = 'rgba(255, 59, 92, 0.9)';
+          ctx.beginPath(); ctx.arc(W - 22, Math.max(70, Math.min(H - 70, sy)), 12, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#fff';
+          ctx.font = '900 13px Inter, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.fillText('!', W - 22, Math.max(70, Math.min(H - 70, sy)) + 1);
+        }
+      };
+      spinners.forEach(sp => drawWarn(sp.x, sp.y));
+      hazards.forEach(h => drawWarn(h.x, h.y));
+    }
+
     const curSpdRender = Math.hypot(p.vx, p.vy);
     if (state === 'PLAYING' && (curSpdRender >= 600 || p.hyperT > 0)) {
       ctx.save();
@@ -2272,10 +2445,12 @@
     els.playWorldDesc.textContent = `World ${curW.id}: ${curW.name} — ${curW.desc}`;
     els.modeStageBtn.classList.toggle('active', gameMode === 'STAGE');
     els.modeEndlessBtn.classList.toggle('active', gameMode === 'ENDLESS');
+    els.diffNormalBtn.classList.toggle('active', !hardcore);
+    els.diffHardBtn.classList.toggle('active', hardcore);
     els.modeStageSub.textContent = `Stage ${save.selectedStage} • ${totalEarned}/${MAX_STAGES * 3} ★`;
     els.modeEndlessSub.textContent = `Best: ${save.bestDist}m`;
-    els.btnPlay.textContent = gameMode === 'STAGE' ? `PLAY STAGE ${save.selectedStage}` : 'PLAY ENDLESS';
-    els.btnPlaySelected.textContent = `PLAY STAGE ${save.selectedStage}`;
+    els.btnPlay.textContent = (hardcore ? '🔥 ' : '') + (gameMode === 'STAGE' ? `PLAY STAGE ${save.selectedStage}` : 'PLAY ENDLESS');
+    els.btnPlaySelected.textContent = (hardcore ? '🔥 ' : '') + `PLAY STAGE ${save.selectedStage}`;
     els.btnMute.textContent = save.mute ? '🔇' : '🔊';
     els.btnMenuMute.textContent = `Sound: ${save.mute ? 'OFF' : 'ON'}`;
     els.btnMenuVib.textContent = `Haptics: ${save.vib ? 'ON' : 'OFF'}`;
@@ -2304,10 +2479,11 @@
       const unlocked = s <= save.maxUnlockedStage;
       const r = save.stageRatings[s] || 0;
       const bestT = save.stageTimes[s];
+      const hcDone = save.hcClears.includes(s);
       const tile = document.createElement('button');
       tile.className = `stage-tile ${s === save.selectedStage ? 'selected' : ''} ${!unlocked ? 'locked' : ''}`;
       tile.innerHTML = `
-        <b>Stage ${s}</b>
+        <b>${hcDone ? '👑 ' : ''}Stage ${s}</b>
         <span class="stars">${unlocked ? '★'.repeat(r) + '☆'.repeat(3 - r) : '🔒'}</span>
         <span class="tm">${bestT ? `${bestT}s` : (unlocked ? 'Ready' : 'Locked')}</span>
       `;
@@ -2427,6 +2603,8 @@
   document.querySelectorAll('.nav-tab').forEach(btn => btn.addEventListener('click', () => setMenuTab(btn.dataset.tab)));
   els.modeStageBtn.addEventListener('click', () => { gameMode = 'STAGE'; refreshMenuUI(); });
   els.modeEndlessBtn.addEventListener('click', () => { gameMode = 'ENDLESS'; refreshMenuUI(); });
+  els.diffNormalBtn.addEventListener('click', () => { hardcore = false; Sound.star(); refreshMenuUI(); });
+  els.diffHardBtn.addEventListener('click', () => { hardcore = true; Sound.shatter(); refreshMenuUI(); });
   els.btnPlay.addEventListener('click', () => startGame(false));
   els.btnPlaySelected.addEventListener('click', () => { gameMode = 'STAGE'; startGame(false); });
   els.btnCheckpoint.addEventListener('click', () => startGame(true));
